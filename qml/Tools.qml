@@ -1,3 +1,5 @@
+// SPDX-FileCopyrightText: 2026 Obscuratea
+// SPDX-License-Identifier: GPL-3.0-or-later
 import QtQuick
 
 // The column of drawing tools.

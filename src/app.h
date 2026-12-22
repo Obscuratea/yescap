@@ -1,3 +1,5 @@
+// SPDX-FileCopyrightText: 2026 Obscuratea
+// SPDX-License-Identifier: GPL-3.0-or-later
 #pragma once
 #include "canvas.h"
 #include "recorder.h"
@@ -51,6 +53,7 @@ public:
 
     Q_INVOKABLE void begin(const QString &mode, bool video);
     Q_INVOKABLE void cancel();
+    Q_INVOKABLE void leaveTo(const QString &window); // close the overlay, then open "editor" or "settings"
     Q_INVOKABLE void beginLater(int seconds);
     // what: edit, copy or save
     Q_INVOKABLE void takeArea(const QRectF &area, const QString &what);

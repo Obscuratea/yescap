@@ -1,3 +1,5 @@
+// SPDX-FileCopyrightText: 2026 Obscuratea
+// SPDX-License-Identifier: GPL-3.0-or-later
 import QtQuick
 
 // The controls at the bottom of the overlay.
@@ -10,7 +12,6 @@ Rectangle {
     property int fps: Cap.setting("Fps", 60)
     property int quality: Cap.setting("Quality", 1)
     function put(name, key, value) { bar[name] = value; Cap.setSetting(key, value); }
-    signal openWanted()
 
     width: row.implicitWidth + 20
     height: 56
@@ -42,8 +43,8 @@ Rectangle {
         Button { icon: 0xf051b; text: "3 s"; tip: "Unfreeze, and come back in 3 seconds"; onClicked: Cap.beginLater(3) }
         Button { icon: 0xf051b; text: "10 s"; tip: "Unfreeze, and come back in 10 seconds"; onClicked: Cap.beginLater(10) }
         Line {}
-        Button { icon: 0xf0770; tip: "Open the editor without a screenshot"; onClicked: bar.openWanted() }
-        Button { icon: 0xf0493; tip: "Settings"; onClicked: { Cap.cancel(); Cap.settingsWanted(); } }
+        Button { icon: 0xf0770; tip: "Open the editor without a screenshot"; objectName: "folder"; onClicked: Cap.leaveTo("editor") }
+        Button { icon: 0xf0493; tip: "Settings"; objectName: "gear"; onClicked: Cap.leaveTo("settings") }
         Button { icon: 0xf0156; tip: "Cancel (Esc)"; onClicked: Cap.cancel() }
     }
 }

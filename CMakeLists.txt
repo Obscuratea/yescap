@@ -1,3 +1,5 @@
+# SPDX-FileCopyrightText: 2026 Obscuratea
+# SPDX-License-Identifier: GPL-3.0-or-later
 cmake_minimum_required(VERSION 3.22)
 project(yescap VERSION 0.1.0 LANGUAGES C CXX)
 set(CMAKE_CXX_STANDARD 20)
@@ -46,6 +48,7 @@ target_link_libraries(yescap PRIVATE cast Qt6::Quick Qt6::Widgets Qt6::DBus Qt6:
 set(BIN ${CMAKE_INSTALL_PREFIX}/bin/yescap)
 configure_file(data/io.github.obscuratea.yescap.desktop.in io.github.obscuratea.yescap.desktop @ONLY)
 configure_file(data/yescap.service.in yescap.service @ONLY)
+install(FILES LICENSE DESTINATION share/licenses/yescap)
 install(TARGETS yescap DESTINATION bin)
 install(FILES ${CMAKE_BINARY_DIR}/io.github.obscuratea.yescap.desktop DESTINATION share/applications)
 install(FILES ${CMAKE_BINARY_DIR}/yescap.service DESTINATION share/systemd/user)

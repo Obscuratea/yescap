@@ -1,3 +1,5 @@
+// SPDX-FileCopyrightText: 2026 Obscuratea
+// SPDX-License-Identifier: GPL-3.0-or-later
 #include "recorder.h"
 #include "zkde-screencast-client.h"
 #include <QFile>

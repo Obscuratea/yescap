@@ -1,3 +1,5 @@
+// SPDX-FileCopyrightText: 2026 Obscuratea
+// SPDX-License-Identifier: GPL-3.0-or-later
 #include "markup.h"
 #include <QFont>
 #include <QFontMetricsF>

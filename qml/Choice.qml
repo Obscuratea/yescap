@@ -1,3 +1,5 @@
+// SPDX-FileCopyrightText: 2026 Obscuratea
+// SPDX-License-Identifier: GPL-3.0-or-later
 import QtQuick
 
 // A labelled setting with a few options side by side: [{value, text, tip}].

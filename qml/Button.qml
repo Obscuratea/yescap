@@ -1,3 +1,5 @@
+// SPDX-FileCopyrightText: 2026 Obscuratea
+// SPDX-License-Identifier: GPL-3.0-or-later
 import QtQuick
 
 // A round-ended button with an icon (a code point in the Nerd Font), a label, or both.

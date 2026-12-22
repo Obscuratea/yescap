@@ -1,3 +1,5 @@
+// SPDX-FileCopyrightText: 2026 Obscuratea
+// SPDX-License-Identifier: GPL-3.0-or-later
 import QtQuick
 import org.kde.layershell as LayerShell
 
@@ -273,7 +275,6 @@ Window {
         transformOrigin: Item.Bottom
         Behavior on opacity { NumberAnimation { duration: 90 } }
         anchors { bottom: parent.bottom; bottomMargin: 28; horizontalCenter: parent.horizontalCenter }
-        onOpenWanted: { Cap.cancel(); Cap.editorWanted(0); }
         HoverHandler { id: barHover }
     }
 }

@@ -1,0 +1,25 @@
+# Builds the source tree this file sits in. For the AUR, replace source and the paths with the release archive.
+pkgname=yescap
+pkgver=0.1.0
+pkgrel=1
+pkgdesc="Screenshots, markup, text from pictures and screen recording for KDE Plasma"
+arch=(x86_64)
+url="https://github.com/Obscuratea/yescap"
+license=(GPL-3.0-or-later)
+depends=(qt6-base qt6-declarative kconfig kdbusaddons kglobalaccel kguiaddons kio plasma-workspace layer-shell-qt
+         wayland gstreamer gst-plugin-pipewire gst-plugins-base gst-plugins-good gst-plugins-bad libpulse tesseract)
+makedepends=(cmake ninja)
+optdepends=('gst-plugin-va: record on AMD and Intel graphics cards'
+            'gst-plugins-ugly: record on the processor with x264'
+            'gst-libav: AAC sound for H.264 recordings'
+            'tesseract-data-eng: read English text without a download')
+options=(!debug)
+
+build() {
+  cmake -S "$startdir/.." -B "$srcdir/build" -G Ninja -DCMAKE_BUILD_TYPE=None -DCMAKE_INSTALL_PREFIX=/usr
+  cmake --build "$srcdir/build"
+}
+
+package() {
+  DESTDIR="$pkgdir" cmake --install "$srcdir/build"
+}

@@ -1,3 +1,5 @@
+// SPDX-FileCopyrightText: 2026 Obscuratea
+// SPDX-License-Identifier: GPL-3.0-or-later
 #include "app.h"
 #include "canvas.h"
 #include "capture.h"
@@ -380,6 +382,18 @@ void App::cancel()
     m_countdown = 0;
     Q_EMIT countdownChanged();
     close();
+}
+
+// The overlay's own buttons call this. Closing destroys them, so what comes next can't be left to their QML.
+void App::leaveTo(const QString &window)
+{
+    QTimer::singleShot(0, this, [this, window] {
+        cancel();
+        if (window == QLatin1String("settings"))
+            Q_EMIT settingsWanted();
+        else
+            Q_EMIT editorWanted(0);
+    });
 }
 
 void App::beginLater(int seconds)

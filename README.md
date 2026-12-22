@@ -39,6 +39,8 @@ cmake --build build && cmake --install build
 systemctl --user daemon-reload && systemctl --user enable --now yescap
 ```
 
+Or as an Arch package: `cd packaging && makepkg -si`.
+
 KWin only lets a program see the screen if its installed `.desktop` file says so, so yescap has to be installed; running
 it from the build folder does not work.
 
@@ -50,6 +52,11 @@ without asking.
 
 `YESCAP_ENCODERS=x264enc` limits which GStreamer encoders are used, and `YESCAP_NO_VA=1` keeps frames off the VA-API
 converter. Both are for finding problems. A build with `-DYESCAP_TEST=ON` can be driven by scripts; don't use it daily.
+
+## License
+
+GPL-3.0-or-later, see `LICENSE`. You may use, change and share yescap; if you share a changed version, share its source
+under the same license.
 
 ## Third party
 
