@@ -119,6 +119,117 @@ void Recorder::screen(QScreen *screen, const Options &o)
         watch(zkde_screencast_unstable_v1_stream_output(m_cast, native->output(), pointer(o.cursor)));
 }
 
+static bool have(const char *element)
+{
+    GstElementFactory *f = gst_element_factory_find(element);
+    if (f)
+        gst_object_unref(f);
+    return f;
+}
+
+// GStreamer only lists the graphics card's encoders that its driver offers.
+// AV1 is smallest; H.264 comes before HEVC because it plays everywhere, browsers and chat apps included.
+const QList<Recorder::Codec> &Recorder::codecs()
+{
+    static const QList<Codec> found = [] {
+        const struct { const char *id, *name; bool hardware; QList<const char *> elements; } all[] = {
+            {"av1", "AV1", true, {"vaav1enc", "vaav1lpenc", "nvav1enc"}},
+            {"h264", "H.264", true, {"vah264enc", "vah264lpenc", "nvh264enc"}},
+            {"hevc", "HEVC", true, {"vah265enc", "vah265lpenc", "nvh265enc"}},
+            {"h264", "H.264", false, {"x264enc", "openh264enc"}},
+        };
+        // For trying out other encoders: YESCAP_ENCODERS=x264enc,vah265enc
+        const QStringList only = qEnvironmentVariable("YESCAP_ENCODERS").split(QLatin1Char(','), Qt::SkipEmptyParts);
+        QList<Codec> out;
+        for (const auto &c : all) {
+            const QString id = QString::fromLatin1(c.id);
+            if (std::any_of(out.begin(), out.end(), [&](const Codec &o) { return o.id == id; }))
+                continue;
+            for (const char *e : c.elements) {
+                if ((only.isEmpty() || only.contains(QLatin1String(e))) && have(e)) {
+                    out << Codec{id, QString::fromLatin1(c.name), QString::fromLatin1(e), c.hardware};
+                    break;
+                }
+            }
+        }
+        return out;
+    }();
+    return found;
+}
+
+Recorder::Codec Recorder::choose(const QString &id)
+{
+    for (const Codec &c : codecs()) {
+        if (c.id == id)
+            return c;
+    }
+    return codecs().isEmpty() ? Codec{} : codecs().first();
+}
+
+// The largest picture an encoder takes: 4096 wide for most H.264 ones, for example.
+static QSize largest(const QString &element)
+{
+    QSize out(1 << 15, 1 << 15);
+    GstElementFactory *f = gst_element_factory_find(element.toLatin1().constData());
+    if (!f)
+        return out;
+    for (const GList *t = gst_element_factory_get_static_pad_templates(f); t; t = t->next) {
+        auto *pad = static_cast<GstStaticPadTemplate *>(t->data);
+        if (pad->direction != GST_PAD_SINK)
+            continue;
+        GstCaps *caps = gst_static_pad_template_get_caps(pad);
+        for (guint i = 0; i < gst_caps_get_size(caps); ++i) {
+            const auto limit = [&](const char *field, int old) {
+                const GValue *v = gst_structure_get_value(gst_caps_get_structure(caps, i), field);
+                return v && GST_VALUE_HOLDS_INT_RANGE(v) ? std::min(old, gst_value_get_int_range_max(v)) : old;
+            };
+            out = QSize(limit("width", out.width()), limit("height", out.height()));
+        }
+        gst_caps_unref(caps);
+    }
+    gst_object_unref(f);
+    return out;
+}
+
+// Encoders differ in what they call things, so set whichever of these options this one has.
+static void tune(GstElement *encoder, const Recorder::Codec &codec, int quality, int fps)
+{
+    const int q = std::clamp(quality, 0, 2);
+    const bool av1 = codec.id == QLatin1String("av1");
+    const QByteArray qp = QByteArray::number((av1 ? QList<int>{150, 110, 75} : QList<int>{30, 25, 20})[q]);
+    const auto set = [encoder](const char *name, const QByteArray &value) {
+        if (g_object_class_find_property(G_OBJECT_GET_CLASS(encoder), name))
+            gst_util_set_object_arg(G_OBJECT(encoder), name, value.constData());
+    };
+    const QByteArray keys = QByteArray::number(fps * 4);
+    set("key-int-max", keys);
+    if (codec.element == QLatin1String("x264enc")) {
+        set("pass", "qual");
+        set("quantizer", (QList<QByteArray>{"28", "23", "18"})[q]);
+        set("speed-preset", "veryfast");
+        return;
+    }
+    if (codec.element == QLatin1String("openh264enc")) {
+        set("rate-control", "quality");
+        set("bitrate", (QList<QByteArray>{"6000000", "12000000", "25000000"})[q]);
+        set("gop-size", keys);
+        set("usage-type", "screen");
+        set("multi-thread", "0");
+        return;
+    }
+    if (codec.element.startsWith(QLatin1String("nv"))) {
+        set("rc-mode", "constqp");
+        set("rate-control", "constqp");
+        set("qp-const", qp);
+        set("gop-size", keys);
+    } else {
+        set("rate-control", "cqp");
+        set("target-usage", "4");
+    }
+    for (const char *name : {"qp", "qpi", "qpp", "qpb", "qp-i", "qp-p", "qp-b"})
+        set(name, qp);
+}
+
 // What the PC plays. With Vox running, apps play into its virtual outputs, so all of those are recorded.
 QStringList Recorder::soundSources()
 {
@@ -148,19 +259,32 @@ void Recorder::start(const QString &target)
 {
     if (m_state != Starting)
         return;
-    static const int qp[] = {150, 110, 75};
+    const Codec codec = choose(m_options.codec);
+    if (codec.element.isEmpty())
+        return fail(QStringLiteral("No video encoder was found. Install the GStreamer plugins for your graphics card, or x264 (gst-plugins-ugly)."));
+    // On AMD and Intel the frames stay on the graphics card until they are encoded. Otherwise they come by way of memory.
+    const bool va = have("vapostproc") && !codec.element.startsWith(QLatin1String("nv")) && qEnvironmentVariableIsEmpty("YESCAP_NO_VA");
+    const QString convert = !va ? QStringLiteral("videoconvertscale n-threads=4 ! video/x-raw,format=(string){NV12,I420},colorimetry=bt709%5")
+        : codec.hardware ? QStringLiteral("vapostproc ! video/x-raw(memory:VAMemory),format=NV12,colorimetry=bt709%5")
+                         : QStringLiteral("vapostproc ! video/x-raw,format=NV12,colorimetry=bt709%5 ! videoconvert");
+    QString size;
+    const QSize most = largest(codec.element);
+    if (m_options.size.width() > most.width() || m_options.size.height() > most.height()) {
+        const QSize to = m_options.size.scaled(most, Qt::KeepAspectRatio);
+        size = QStringLiteral(",width=%1,height=%2").arg(to.width() / 2 * 2).arg(to.height() / 2 * 2);
+    }
+    const QString parse = codec.id == QLatin1String("av1") ? QStringLiteral("av1parse") : codec.id == QLatin1String("hevc") ? QStringLiteral("h265parse") : QStringLiteral("h264parse");
     // The file name goes in as a property below, never as part of this text.
     QString p = QStringLiteral(
         "pipewiresrc name=video %1 do-timestamp=true keepalive-time=100 always-copy=false "
         "! queue max-size-buffers=8 max-size-bytes=0 max-size-time=0 "
         "! videorate ! capsfilter name=rate "
-        // KWin labels its picture as gamma 2.2, and vapostproc would then change every colour. With the same
+        // KWin labels its picture as gamma 2.2, and the converter would then change every colour. With the same
         // curve on both sides the values stay as they are on screen.
-        "! capssetter name=label join=false ! vapostproc ! video/x-raw(memory:VAMemory),format=NV12,colorimetry=bt709 "
-        "! vaav1enc rate-control=cqp qp=%2 key-int-max=%3 target-usage=4 ! av1parse "
+        "! capssetter name=label join=false ! %2 ! queue max-size-buffers=8 max-size-bytes=0 max-size-time=0 ! %3 name=encoder ! %4 "
         "! queue max-size-time=4000000000 max-size-bytes=0 max-size-buffers=0 ! mux. "
         "mp4mux name=mux fragment-duration=1000 fragment-mode=first-moov-then-finalise ! filesink name=file ")
-        .arg(target).arg(qp[std::clamp(m_options.quality, 0, 2)]).arg(m_options.fps * 4);
+        .arg(target, QString(convert).replace(QLatin1String("%5"), size), codec.element, parse);
     QStringList sources;
     if (m_options.sound)
         sources = soundSources();
@@ -168,7 +292,9 @@ void Recorder::start(const QString &target)
         sources << QStringLiteral("@DEFAULT_SOURCE@");
     if (!sources.isEmpty()) {
         p += QStringLiteral("audiomixer name=mix ! audioconvert ! audioresample ! audio/x-raw,rate=48000,channels=2 "
-                            "! opusenc bitrate=160000 ! queue max-size-time=4000000000 max-size-bytes=0 max-size-buffers=0 ! mux. ");
+                            "! %1 ! queue max-size-time=4000000000 max-size-bytes=0 max-size-buffers=0 ! mux. ")
+            // H.264 is chosen to play anywhere, and Opus sound in an MP4 does not.
+            .arg(codec.id == QLatin1String("h264") && have("avenc_aac") ? QStringLiteral("avenc_aac bitrate=192000 ! aacparse") : QStringLiteral("opusenc bitrate=160000"));
         for (int i = 0; i < sources.size(); ++i)
             p += QStringLiteral("pulsesrc name=sound%1 client-name=yescap ! audioconvert ! audioresample ! audio/x-raw,rate=48000,channels=2 ! queue ! mix. ").arg(i);
     }
@@ -187,6 +313,9 @@ void Recorder::start(const QString &target)
     set("file", "location", m_options.file);
     for (int i = 0; i < sources.size(); ++i)
         set(QStringLiteral("sound%1").arg(i).toLatin1().constData(), "device", sources[i]);
+    GstElement *encoder = gst_bin_get_by_name(GST_BIN(m_pipeline), "encoder");
+    tune(encoder, codec, m_options.quality, m_options.fps);
+    gst_object_unref(encoder);
     // Any kind of memory, so frames stay on the graphics card.
     GstCaps *caps = gst_caps_new_simple("video/x-raw", "framerate", GST_TYPE_FRACTION, m_options.fps, 1, nullptr);
     gst_caps_set_features(caps, 0, gst_caps_features_new_any());

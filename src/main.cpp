@@ -2,6 +2,7 @@
 #include <KDBusService>
 #include <QApplication>
 #include <QDir>
+#include <QFontDatabase>
 #include <QQmlApplicationEngine>
 #include <QQmlContext>
 #include <QQmlExpression>
@@ -21,6 +22,7 @@ int main(int argc, char **argv)
     app.setOrganizationDomain(QStringLiteral("obscuratea.github.io"));
     app.setDesktopFileName(QStringLiteral("io.github.obscuratea.yescap"));
     app.setQuitOnLastWindowClosed(false);
+    QFontDatabase::addApplicationFont(QStringLiteral(":/yescap/fonts/icons.ttf"));
 
     // Stays in the background so the shortcuts answer at once. A second start hands over its arguments.
     KDBusService service(KDBusService::Unique);
@@ -77,6 +79,11 @@ int main(int argc, char **argv)
     });
 
     cap.registerKeys();
+    // The first start explains itself: which shortcuts, where files go, which codec.
+    if (!cap.setting(QStringLiteral("Welcomed"), false).toBool()) {
+        cap.setSetting(QStringLiteral("Welcomed"), true);
+        Q_EMIT cap.settingsWanted();
+    }
     cap.handle(app.arguments(), QDir::currentPath());
     return app.exec();
 }

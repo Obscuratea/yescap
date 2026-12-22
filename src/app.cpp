@@ -1,13 +1,17 @@
 #include "app.h"
 #include "canvas.h"
 #include "capture.h"
+#include "ocr.h"
 #include "shotitem.h"
 #include <KGlobalAccel>
+#include <KGlobalShortcutInfo>
+#include <KIO/CommandLauncherJob>
 #include <KIO/OpenFileManagerWindowJob>
 #include <KSharedConfig>
 #include <KSystemClipboard>
 #include <QAction>
 #include <QDBusConnection>
+#include <QDBusConnectionInterface>
 #include <QDBusMessage>
 #include <QDBusPendingCallWatcher>
 #include <QDBusPendingReply>
@@ -17,9 +21,14 @@
 #include <QFileInfo>
 #include <QGuiApplication>
 #include <QImageReader>
+#include <QIcon>
 #include <QMimeData>
+#include <QNetworkAccessManager>
+#include <QNetworkReply>
+#include <QProcess>
 #include <QSaveFile>
 #include <QStandardPaths>
+#include <QSystemTrayIcon>
 #include <QTimer>
 #include <QUrl>
 #include <taskmanager/abstracttasksmodel.h>
@@ -27,6 +36,8 @@
 #include <taskmanager/windowtasksmodel.h>
 
 using namespace TaskManager;
+
+static void systemctl(const QStringList &args, QObject *context, std::function<void(int, QString)> done);
 
 App::App(QObject *parent)
     : QObject(parent), m_tasks(new WindowTasksModel(this)), m_desktops(new VirtualDesktopInfo(this))
@@ -39,6 +50,7 @@ App::App(QObject *parent)
             m_since = since;
             Q_EMIT recordingChanged(m_since);
         }
+        updateTray();
         Q_EMIT recordingStateChanged();
     });
     connect(&m_recorder, &Recorder::finished, this, [this](const QString &file) {
@@ -46,6 +58,11 @@ App::App(QObject *parent)
         notify(QStringLiteral("Recording saved"), QStringLiteral("%1 (%2 MB)").arg(QFileInfo(file).fileName()).arg(mb, 0, 'f', mb < 10 ? 1 : 0), file);
     });
     connect(&m_recorder, &Recorder::failed, this, [this](const QString &why) { notify(QStringLiteral("Recording failed"), why, {}, true); });
+
+    systemctl({QStringLiteral("is-enabled"), QStringLiteral("yescap.service")}, this, [this](int code, const QString &) {
+        m_autostart = code == 0;
+        Q_EMIT autostartChanged();
+    });
 
     auto bus = QDBusConnection::sessionBus();
     bus.registerObject(QStringLiteral("/Yescap"), this, QDBusConnection::ExportScriptableContents);
@@ -77,25 +94,184 @@ void App::registerKeys()
     addKey(QStringLiteral("record window"), QStringLiteral("Start or stop recording a window"), {QKeySequence(M | C | Qt::Key_R)}, record("window"));
 }
 
-// Each shortcut is taken over once; later changes in System Settings are kept.
+// Free keys are simply used. Keys that belong to another program (Spectacle, usually) are left alone until
+// takeKeys(). After that, changes in System Settings are kept.
 void App::addKey(const QString &id, const QString &text, const QList<QKeySequence> &keys, std::function<void()> run)
 {
     auto *action = new QAction(text, this);
     action->setObjectName(id);
     connect(action, &QAction::triggered, this, [run] { run(); });
-    auto taken = KSharedConfig::openStateConfig()->group(QStringLiteral("TookKeys"));
-    const bool had = taken.readEntry(id, false);
-    if (!had) {
-        for (const QKeySequence &k : keys)
-            KGlobalAccel::stealShortcutSystemwide(k);
-    }
+    m_keys << Key{action, keys};
     auto *accel = KGlobalAccel::self();
     accel->setDefaultShortcut(action, keys);
-    accel->setShortcut(action, keys, had ? KGlobalAccel::Autoloading : KGlobalAccel::NoAutoloading);
-    if (!had && accel->shortcut(action) == keys) {
+    auto taken = KSharedConfig::openStateConfig()->group(QStringLiteral("TookKeys"));
+    if (taken.readEntry(id, false)) {
+        accel->setShortcut(action, keys, KGlobalAccel::Autoloading);
+        return;
+    }
+    QList<QKeySequence> free;
+    for (const QKeySequence &k : keys) {
+        const auto owners = KGlobalAccel::globalShortcutsByKey(k);
+        const bool others = std::any_of(owners.begin(), owners.end(), [](const KGlobalShortcutInfo &o) { return o.componentUniqueName() != QLatin1String("yescap"); });
+        if (!others)
+            free << k;
+    }
+    accel->setShortcut(action, free, KGlobalAccel::NoAutoloading);
+    if (free == keys) {
         taken.writeEntry(id, true);
         taken.syncNow();
+    } else {
+        m_keysTaken = true;
     }
+}
+
+void App::takeKeys()
+{
+    auto taken = KSharedConfig::openStateConfig()->group(QStringLiteral("TookKeys"));
+    for (const Key &k : std::as_const(m_keys)) {
+        if (taken.readEntry(k.action->objectName(), false))
+            continue;
+        for (const QKeySequence &key : k.wanted)
+            KGlobalAccel::stealShortcutSystemwide(key);
+        KGlobalAccel::self()->setShortcut(k.action, k.wanted, KGlobalAccel::NoAutoloading);
+        taken.writeEntry(k.action->objectName(), true);
+    }
+    taken.syncNow();
+    m_keysTaken = false;
+    Q_EMIT shortcutsChanged();
+}
+
+QVariantList App::shortcuts() const
+{
+    QVariantList out;
+    for (const Key &k : m_keys)
+        out << QVariantMap{{QStringLiteral("text"), k.action->text()},
+                           {QStringLiteral("keys"), QKeySequence::listToString(KGlobalAccel::self()->shortcut(k.action), QKeySequence::NativeText)}};
+    return out;
+}
+
+void App::openKeySettings()
+{
+    auto *job = new KIO::CommandLauncherJob(QStringLiteral("systemsettings"), {QStringLiteral("kcm_keys")});
+    job->start();
+}
+
+// ---- Start at login: the user service that comes with yescap
+
+static void systemctl(const QStringList &args, QObject *context, std::function<void(int, QString)> done)
+{
+    auto *p = new QProcess(context);
+    p->setProcessChannelMode(QProcess::MergedChannels);
+    QObject::connect(p, &QProcess::finished, context, [p, done](int code) {
+        done(code, QString::fromUtf8(p->readAll()).trimmed());
+        p->deleteLater();
+    });
+    QObject::connect(p, &QProcess::errorOccurred, context, [p, done](QProcess::ProcessError e) {
+        if (e != QProcess::FailedToStart)
+            return;
+        done(-1, p->errorString());
+        p->deleteLater();
+    });
+    p->start(QStringLiteral("systemctl"), QStringList{QStringLiteral("--user")} + args);
+}
+
+void App::setAutostart(bool on)
+{
+    // Only from the next login: stopping the service now would close yescap itself.
+    systemctl({on ? QStringLiteral("enable") : QStringLiteral("disable"), QStringLiteral("yescap.service")}, this, [this, on](int code, const QString &text) {
+        if (code == 0)
+            m_autostart = on;
+        else
+            notify(QStringLiteral("Could not change starting at login"), text, {}, true);
+        Q_EMIT autostartChanged();
+    });
+}
+
+// ---- Languages
+
+QVariantList App::codecs() const
+{
+    QVariantList out;
+    for (const auto &c : Recorder::codecs())
+        out << QVariantMap{{QStringLiteral("id"), c.id}, {QStringLiteral("name"), c.name}, {QStringLiteral("hardware"), c.hardware}};
+    return out;
+}
+
+QVariantList App::languages() const
+{
+    const QStringList here = Ocr::installed(), on = setting(QStringLiteral("Languages"), QStringList{QStringLiteral("eng")}).toStringList();
+    QStringList codes;
+    for (const auto &l : Ocr::known())
+        codes << l.code;
+    for (const QString &c : here) {
+        if (!codes.contains(c))
+            codes << c;
+    }
+    QVariantList out;
+    for (const QString &c : std::as_const(codes))
+        out << QVariantMap{{QStringLiteral("code"), c}, {QStringLiteral("name"), Ocr::nameOf(c)},
+                           {QStringLiteral("installed"), here.contains(c)}, {QStringLiteral("on"), here.contains(c) && on.contains(c)}};
+    return out;
+}
+
+void App::useLanguage(const QString &code, bool on)
+{
+    const auto put = [this](const QString &c, bool use) {
+        QStringList l = setting(QStringLiteral("Languages"), QStringList{QStringLiteral("eng")}).toStringList();
+        l.removeAll(c);
+        if (use)
+            l << c;
+        setSetting(QStringLiteral("Languages"), l);
+        Q_EMIT languagesChanged();
+    };
+    if (!on || Ocr::installed().contains(code))
+        return put(code, on);
+    const auto &known = Ocr::known();
+    if (!m_downloading.isEmpty() || std::none_of(known.begin(), known.end(), [&](const auto &l) { return l.code == code; }))
+        return;
+    m_downloading = code;
+    Q_EMIT languagesChanged();
+    if (!m_net)
+        m_net = new QNetworkAccessManager(this);
+    // Tesseract's own "fast" models, pinned to a release.
+    QNetworkRequest request(QUrl(QStringLiteral("https://raw.githubusercontent.com/tesseract-ocr/tessdata_fast/4.1.0/%1.traineddata").arg(code)));
+    request.setTransferTimeout(60000);
+    auto *reply = m_net->get(request);
+    connect(reply, &QNetworkReply::finished, this, [this, reply, code, put] {
+        reply->deleteLater();
+        m_downloading.clear();
+        const QByteArray data = reply->readAll();
+        QSaveFile file(Ocr::ownFolder() + QLatin1Char('/') + code + QStringLiteral(".traineddata"));
+        QString why;
+        if (reply->error() != QNetworkReply::NoError)
+            why = reply->errorString();
+        else if (data.size() < 50000)
+            why = QStringLiteral("The file was incomplete.");
+        else if (!file.open(QIODevice::WriteOnly) || file.write(data) != data.size() || !file.commit())
+            why = file.errorString();
+        if (why.isEmpty())
+            return put(code, true);
+        Q_EMIT languagesChanged();
+        notify(QStringLiteral("Could not download %1").arg(Ocr::nameOf(code)), why, {}, true);
+    });
+}
+
+// ---- A tray icon while recording, for desktops without yesbar's own pill
+
+void App::updateTray()
+{
+    const bool yesbar = QDBusConnection::sessionBus().interface()->isServiceRegistered(QStringLiteral("io.github.obscuratea.yesbar"));
+    if (!m_recorder.active() || yesbar) {
+        delete m_tray;
+        m_tray = nullptr;
+        return;
+    }
+    if (m_tray)
+        return;
+    m_tray = new QSystemTrayIcon(QIcon::fromTheme(QStringLiteral("media-record")), this);
+    m_tray->setToolTip(QStringLiteral("yescap is recording. Click to stop."));
+    connect(m_tray, &QSystemTrayIcon::activated, &m_recorder, &Recorder::stop);
+    m_tray->show();
 }
 
 int App::handle(const QStringList &args, const QString &dir)
@@ -112,13 +288,15 @@ int App::handle(const QStringList &args, const QString &dir)
         } else if (a == QLatin1String("--stop")) {
             stopRecording();
         } else if (a == QLatin1String("--full") && !next.isEmpty()) { // for scripts: all screens into a file
-            const auto shot = Capture::workspace(false);
+            const auto shot = Capture::workspace(false, true);
             QString why = shot.error;
             if (!why.isEmpty() || !write(shot.image, QDir(dir).absoluteFilePath(next), &why)) {
                 qWarning("yescap: %s", qPrintable(why));
                 return 1;
             }
             ++i;
+        } else if (a == QLatin1String("--settings")) {
+            Q_EMIT settingsWanted();
         } else if (a == QLatin1String("--background")) {
         } else if (!a.startsWith(QLatin1Char('-'))) {
             open(QUrl::fromUserInput(a, dir, QUrl::AssumeLocalFile));
@@ -259,6 +437,8 @@ void App::deliver(const QImage &image, const QString &what)
 {
     const QImage img = image; // the frozen picture goes away in close()
     if (what == QLatin1String("edit")) {
+        if (setting(QStringLiteral("AutoCopy"), false).toBool())
+            copyImage(img);
         edit(img);
         close();
         return;
@@ -283,6 +463,7 @@ Recorder::Options App::recordOptions() const
 {
     Recorder::Options o;
     o.file = freshFile(true);
+    o.codec = setting(QStringLiteral("Codec"), QStringLiteral("auto")).toString();
     o.fps = setting(QStringLiteral("Fps"), 60).toInt();
     o.quality = setting(QStringLiteral("Quality"), 1).toInt();
     o.sound = setting(QStringLiteral("Sound"), true).toBool();
@@ -311,14 +492,21 @@ void App::recordArea(const QRectF &area)
     r.moveBottom(std::min(r.bottom(), desktop.bottom()));
     close();
     m_recordArea = r;
-    m_recorder.area(r, recordOptions());
+    auto options = recordOptions();
+    options.size = r.size();
+    m_recorder.area(r, options);
 }
 
 void App::recordWindow(const QString &uuid)
 {
     close();
     m_recordArea = {};
-    m_recorder.window(uuid, recordOptions());
+    auto options = recordOptions();
+    for (const QVariant &w : std::as_const(m_windows)) {
+        if (w.toMap().value(QStringLiteral("id")).toString() == uuid)
+            options.size = w.toMap().value(QStringLiteral("rect")).toRectF().size().toSize();
+    }
+    m_recorder.window(uuid, options);
 }
 
 void App::recordScreen(const QString &name)
@@ -328,7 +516,11 @@ void App::recordScreen(const QString &name)
     const auto all = QGuiApplication::screens();
     for (QScreen *s : all) {
         if (s->name() == name)
-            return m_recorder.screen(s, recordOptions());
+        {
+            auto options = recordOptions();
+            options.size = s->size() * s->devicePixelRatio();
+            return m_recorder.screen(s, options);
+        }
     }
 }
 
@@ -403,10 +595,23 @@ QUrl App::picturesFolder() const
     return QUrl::fromLocalFile(QStandardPaths::writableLocation(QStandardPaths::PicturesLocation));
 }
 
-QString App::freshFile(bool video)
+QString App::folder(bool video) const
 {
-    const QString folder = QStandardPaths::writableLocation(video ? QStandardPaths::MoviesLocation : QStandardPaths::PicturesLocation)
+    const QString own = setting(video ? QStringLiteral("VideoFolder") : QStringLiteral("PhotoFolder"), QString()).toString();
+    if (!own.isEmpty())
+        return own;
+    return QStandardPaths::writableLocation(video ? QStandardPaths::MoviesLocation : QStandardPaths::PicturesLocation)
         + (video ? QStringLiteral("/Screencasts") : QStringLiteral("/Screenshots"));
+}
+
+void App::setFolder(bool video, const QUrl &folder)
+{
+    setSetting(video ? QStringLiteral("VideoFolder") : QStringLiteral("PhotoFolder"), folder.toLocalFile());
+}
+
+QString App::freshFile(bool video) const
+{
+    const QString folder = this->folder(video);
     QDir().mkpath(folder);
     const QString base = folder + (video ? QStringLiteral("/Recording_") : QStringLiteral("/Screenshot_"))
         + QDateTime::currentDateTime().toString(QStringLiteral("yyyyMMdd_HHmmss"));

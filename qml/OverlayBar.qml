@@ -38,11 +38,12 @@ Rectangle {
         Button { visible: Cap.video; icon: bar.mic ? 0xf036c : 0xf036d; on: bar.mic; accent: Theme.sapphire; tip: bar.mic ? "Your mic is recorded" : "Your mic is not recorded"; onClicked: bar.put("mic", "Mic", !bar.mic) }
         Button { visible: Cap.video; icon: bar.cursor ? 0xf037d : 0xf037e; on: bar.cursor; accent: Theme.sapphire; tip: bar.cursor ? "The pointer is in the video" : "The pointer is left out"; onClicked: bar.put("cursor", "VideoCursor", !bar.cursor) }
         Button { visible: Cap.video; text: bar.fps + " fps"; tip: "Frames per second"; onClicked: bar.put("fps", "Fps", bar.fps === 30 ? 60 : bar.fps === 60 ? 120 : 30) }
-        Button { visible: Cap.video; text: ["Small file", "High quality", "Best quality"][bar.quality]; tip: "AV1 quality"; onClicked: bar.put("quality", "Quality", (bar.quality + 1) % 3) }
+        Button { visible: Cap.video; text: ["Small file", "High quality", "Best quality"][bar.quality]; tip: "Quality. The codec is in the settings."; onClicked: bar.put("quality", "Quality", (bar.quality + 1) % 3) }
         Button { icon: 0xf051b; text: "3 s"; tip: "Unfreeze, and come back in 3 seconds"; onClicked: Cap.beginLater(3) }
         Button { icon: 0xf051b; text: "10 s"; tip: "Unfreeze, and come back in 10 seconds"; onClicked: Cap.beginLater(10) }
         Line {}
         Button { icon: 0xf0770; tip: "Open the editor without a screenshot"; onClicked: bar.openWanted() }
+        Button { icon: 0xf0493; tip: "Settings"; onClicked: { Cap.cancel(); Cap.settingsWanted(); } }
         Button { icon: 0xf0156; tip: "Cancel (Esc)"; onClicked: Cap.cancel() }
     }
 }

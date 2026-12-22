@@ -17,7 +17,11 @@ QtObject {
     readonly property color base: "#1e1e2e"
     readonly property color crust: "#11111b"
 
-    readonly property string font: "JetBrainsMono Nerd Font"
+    readonly property string font: {
+        const have = Qt.fontFamilies();
+        return ["JetBrainsMono Nerd Font", "JetBrains Mono"].find(f => have.includes(f)) || Application.font.family;
+    }
+    readonly property string icons: "yescap icons"   // built in
     readonly property int fontSize: 14
 
     readonly property int pillHeight: 34

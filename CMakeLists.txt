@@ -6,7 +6,7 @@ if(NOT CMAKE_BUILD_TYPE)
   set(CMAKE_BUILD_TYPE Release)
 endif()
 option(YESCAP_TEST "Allow --eval, for testing" OFF)
-find_package(Qt6 REQUIRED COMPONENTS Quick Widgets DBus Concurrent GuiPrivate)
+find_package(Qt6 REQUIRED COMPONENTS Quick Widgets DBus Concurrent Network GuiPrivate)
 foreach(m Config DBusAddons GlobalAccel GuiAddons KIO)
   find_package(KF6${m} REQUIRED)
 endforeach()
@@ -32,14 +32,16 @@ qt_add_executable(yescap src/main.cpp src/app.cpp src/app.h src/canvas.cpp src/c
 set_source_files_properties(qml/Theme.qml PROPERTIES QT_QML_SINGLETON_TYPE TRUE)
 qt_add_qml_module(yescap URI yescap NO_PLUGIN QML_FILES qml/Main.qml qml/Theme.qml qml/Glyph.qml qml/Button.qml qml/Tip.qml
   qml/Overlay.qml qml/OverlayBar.qml qml/Magnifier.qml qml/Editor.qml qml/Tools.qml qml/Options.qml qml/Slider.qml
-  qml/RecordFrame.qml qml/Countdown.qml)
+  qml/RecordFrame.qml qml/Countdown.qml qml/Settings.qml qml/Choice.qml qml/Switch.qml)
+qt_add_resources(yescap icons PREFIX /yescap FILES fonts/icons.ttf)
 set_target_properties(yescap PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/bin)
 target_include_directories(yescap PRIVATE src)
+target_compile_definitions(yescap PRIVATE YESCAP_VERSION="${PROJECT_VERSION}")
 target_compile_options(yescap PRIVATE -Wall -Wextra)
 if(YESCAP_TEST)
   target_compile_definitions(yescap PRIVATE YESCAP_TEST)
 endif()
-target_link_libraries(yescap PRIVATE cast Qt6::Quick Qt6::Widgets Qt6::DBus Qt6::Concurrent Qt6::GuiPrivate
+target_link_libraries(yescap PRIVATE cast Qt6::Quick Qt6::Widgets Qt6::DBus Qt6::Concurrent Qt6::Network Qt6::GuiPrivate
   KF6::ConfigCore KF6::DBusAddons KF6::GlobalAccel KF6::GuiAddons KF6::KIOGui PW::LibTaskManager PkgConfig::GST PkgConfig::TESS)
 set(BIN ${CMAKE_INSTALL_PREFIX}/bin/yescap)
 configure_file(data/io.github.obscuratea.yescap.desktop.in io.github.obscuratea.yescap.desktop @ONLY)

@@ -10,7 +10,7 @@ Window {
     signal gone()                   // really closed
     property bool leaving: false    // asked to close with unsaved markup
 
-    title: empty ? "yescap" : "Screenshot " + canvas.pictureSize.width + " × " + canvas.pictureSize.height + (canvas.modified ? " *" : "") + " – yescap"
+    title: empty ? "yescap" : "Screenshot " + canvas.pictureSize.width + " × " + canvas.pictureSize.height + (canvas.modified ? " *" : "")
     color: Theme.crust
     minimumWidth: 900
     minimumHeight: 660
@@ -172,6 +172,7 @@ Window {
                 visible: !editor.empty
                 anchors { right: parent.right; rightMargin: 6; verticalCenter: parent.verticalCenter }
                 spacing: 4
+                Button { icon: 0xf0493; tip: "Settings"; onClicked: Cap.settingsWanted() }
                 Button { icon: 0xf0cfb; tip: "Save as… (Ctrl+Shift+S)"; onClicked: { saveDialog.selectedFile = Cap.suggestedFile(); saveDialog.open(); } }
                 Button { icon: 0xf018f; text: "Copy"; tip: "Ctrl+C"; on: true; accent: Theme.lavender; onClicked: { Cap.copy(canvas); editor.say("Picture copied"); } }
                 Button { icon: 0xf0193; text: "Save"; tip: "To Pictures/Screenshots (Ctrl+S)"; on: true; accent: Theme.green; onClicked: editor.save() }
@@ -255,7 +256,7 @@ Window {
                     anchors.verticalCenter: parent.verticalCenter
                     color: Theme.subtext
                     font.pixelSize: 13
-                    text: canvas.reading ? "Reading the text…" : canvas.wordCount === 0 ? "No text found in this picture."
+                    text: canvas.reading ? "Reading the text…" : canvas.wordCount === 0 ? "No text found. Languages are in the settings."
                           : canvas.selectedText !== "" ? canvas.selectedText.split(/\s+/).length + " words selected" : "Drag over the text to select it. Double-click takes a line."
                 }
                 Button { visible: canvas.selectedText !== ""; icon: 0xf018f; text: "Copy text"; on: true; accent: Theme.sapphire; tip: "Ctrl+C"; onClicked: editor.copy() }
@@ -277,7 +278,7 @@ Window {
             visible: editor.empty
             anchors.centerIn: parent
             spacing: 18
-            Glyph { anchors.horizontalCenter: parent.horizontalCenter; text: String.fromCodePoint(0xf0100); color: Theme.lavender; font.pixelSize: 64 }
+            Glyph { anchors.horizontalCenter: parent.horizontalCenter; text: String.fromCodePoint(0xf0100); font.family: Theme.icons; color: Theme.lavender; font.pixelSize: 64 }
             Glyph { anchors.horizontalCenter: parent.horizontalCenter; text: "Take a screenshot, or drop a picture here"; color: Theme.subtext; font.pixelSize: 15 }
             Row {
                 anchors.horizontalCenter: parent.horizontalCenter
@@ -285,6 +286,7 @@ Window {
                 Button { icon: 0xf0100; text: "Screenshot"; on: true; accent: Theme.green; onClicked: { Cap.begin("area", false); editor.close(); } }
                 Button { icon: 0xf0567; text: "Record"; on: true; accent: Theme.red; onClicked: { Cap.begin("area", true); editor.close(); } }
                 Button { icon: 0xf0770; text: "Open picture"; on: true; onClicked: openDialog.open() }
+                Button { icon: 0xf0493; text: "Settings"; onClicked: Cap.settingsWanted() }
             }
         }
         DropArea {

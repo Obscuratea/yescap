@@ -26,6 +26,13 @@ QtObject {
                 root.pick.mouse = Qt.point(-1, -1);
             }
         }
+        function onSettingsWanted() {
+            if (!root.settings)
+                root.settings = root.settingsWindow.createObject(null);
+            root.settings.show();
+            root.settings.raise();
+            root.settings.requestActivate();
+        }
         function onEditorWanted(key) {
             const w = root.editor.createObject(null, {key: key});
             root.editors = root.editors.concat([w]);
@@ -33,6 +40,8 @@ QtObject {
         }
     }
     property var editors: []
+    property var settings: null
+    property Component settingsWindow: Component { Settings { onVisibleChanged: if (!visible) { root.settings = null; destroy(); } } }
     property Component editor: Component { Editor {} }
 
     property Instantiator overlays: Instantiator {

@@ -710,7 +710,8 @@ void Canvas::setTextMode(bool on)
         if (!r.error.isEmpty())
             Q_EMIT readFailed(r.error);
     });
-    w->setFuture(QtConcurrent::run(readText, m_picture));
+    w->setFuture(QtConcurrent::run(Ocr::read, m_picture,
+        KSharedConfig::openConfig()->group(QStringLiteral("General")).readEntry("Languages", QStringList{QStringLiteral("eng")})));
 }
 
 int Canvas::wordAt(QPointF at) const
@@ -731,6 +732,17 @@ int Canvas::wordAt(QPointF at) const
     return best;
 }
 
+// Chinese, Japanese and Thai are written without spaces between words.
+static bool spaceless(QChar c)
+{
+    switch (c.script()) {
+    case QChar::Script_Han: case QChar::Script_Hiragana: case QChar::Script_Katakana: case QChar::Script_Thai:
+        return true;
+    default:
+        return c.unicode() >= 0x3000 && c.unicode() <= 0x303f;
+    }
+}
+
 static QString join(const QVector<Word> &words, int a, int b, const QRect &crop)
 {
     QString out;
@@ -741,7 +753,7 @@ static QString join(const QVector<Word> &words, int a, int b, const QRect &crop)
         if (!crop.contains(w.box.center().toPoint()))
             continue;
         if (line >= 0)
-            out += w.line == line ? QStringLiteral(" ")
+            out += w.line == line ? (spaceless(out.back()) && spaceless(w.text.front()) ? QString() : QStringLiteral(" "))
                 // A clear gap, or a jump back up to another column, starts a new paragraph.
                 : w.box.top() - last.bottom() > 1.6 * last.height() || w.box.bottom() < last.top() ? QStringLiteral("\n\n") : QStringLiteral("\n");
         out += w.text;

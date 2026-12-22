@@ -1,4 +1,5 @@
 #pragma once
+#include <QList>
 #include <QObject>
 #include <QRect>
 #include <QScreen>
@@ -15,10 +16,15 @@ class Recorder : public QObject
 public:
     struct Options {
         QString file;
+        QSize size;      // of what is recorded, if known
+        QString codec;   // av1, hevc, h264; anything else: the best there is
         int fps = 60;
         int quality = 1; // 0 small, 1 high, 2 best
         bool sound = true, mic = false, cursor = true;
     };
+    struct Codec { QString id, name, element; bool hardware; };
+    static const QList<Codec> &codecs(); // what this PC can record, best first
+    static Codec choose(const QString &id);
     enum State { Idle, Starting, Recording, Finishing };
 
     explicit Recorder(QObject *parent = nullptr);

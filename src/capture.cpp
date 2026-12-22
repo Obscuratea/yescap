@@ -57,9 +57,9 @@ static Capture::Shot take(const QString &method, QVariantList args, QVariantMap 
     return shot;
 }
 
-Capture::Shot Capture::workspace(bool cursor)
+Capture::Shot Capture::workspace(bool cursor, bool withYescap)
 {
-    return take(QStringLiteral("CaptureWorkspace"), {}, {{QStringLiteral("include-cursor"), cursor}});
+    return take(QStringLiteral("CaptureWorkspace"), {}, {{QStringLiteral("include-cursor"), cursor}, {QStringLiteral("hide-caller-windows"), !withYescap}});
 }
 
 Capture::Shot Capture::window(const QString &uuid, bool cursor, bool decoration, bool shadow)

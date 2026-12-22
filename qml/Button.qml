@@ -27,6 +27,7 @@ Rectangle {
             visible: button.icon > 0
             text: button.icon > 0 ? String.fromCodePoint(button.icon) : ""
             color: button.ink
+            font.family: Theme.icons
             font.pixelSize: 18
             anchors.verticalCenter: parent.verticalCenter
         }
