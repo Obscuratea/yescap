@@ -4,3 +4,6 @@ build*/
 compile_commands.json
 packaging/*
 !packaging/PKGBUILD
+!packaging/aur/
+packaging/aur/*
+!packaging/aur/PKGBUILD

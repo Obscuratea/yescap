@@ -1,4 +1,4 @@
-# Builds the source tree this file sits in. For the AUR, replace source and the paths with the release archive.
+# Builds the source tree this file sits in. aur/PKGBUILD builds the release archive.
 pkgname=yescap
 pkgver=0.1.0
 pkgrel=1
