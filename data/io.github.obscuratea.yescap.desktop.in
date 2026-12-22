@@ -1,0 +1,31 @@
+[Desktop Entry]
+Type=Application
+Name=yescap
+GenericName=Screenshots and recordings
+Comment=Capture, mark up, read text and record the screen
+Exec=@BIN@ %f
+Icon=camera-photo
+Categories=Qt;KDE;Utility;
+Keywords=screenshot;capture;snip;record;screen;ocr;
+MimeType=image/png;image/jpeg;image/webp;image/bmp;image/gif;
+StartupNotify=false
+Actions=area;window;screen;record;
+# KWin only lets programs listed this way see the screen (matched by the Exec path).
+X-KDE-DBUS-Restricted-Interfaces=org.kde.KWin.ScreenShot2
+X-KDE-Wayland-Interfaces=org_kde_plasma_window_management,zkde_screencast_unstable_v1
+
+[Desktop Action area]
+Name=Capture an area
+Exec=@BIN@ --area
+
+[Desktop Action window]
+Name=Capture a window
+Exec=@BIN@ --window
+
+[Desktop Action screen]
+Name=Capture a screen
+Exec=@BIN@ --screen
+
+[Desktop Action record]
+Name=Record an area
+Exec=@BIN@ --record area
