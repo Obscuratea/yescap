@@ -18,7 +18,6 @@ class Recorder : public QObject
 public:
     struct Options {
         QString file;
-        QSize size;      // of what is recorded, if known
         QString codec;   // av1, hevc, h264; anything else: the best there is
         int fps = 60;
         int quality = 1; // 0 small, 1 high, 2 best
@@ -27,6 +26,7 @@ public:
     struct Codec { QString id, name, element; bool hardware; };
     static const QList<Codec> &codecs(); // what this PC can record, best first
     static Codec choose(const QString &id);
+    static QSize step(const Codec &codec); // widths and heights must be multiples of this
     enum State { Idle, Starting, Recording, Finishing };
 
     explicit Recorder(QObject *parent = nullptr);
@@ -40,7 +40,7 @@ public:
 
 Q_SIGNALS:
     void stateChanged();
-    void finished(const QString &file);
+    void finished(const QString &file, const QString &silent); // silent: what made no sound at all, in words
     void failed(const QString &why);
 
 private:
@@ -58,7 +58,11 @@ private:
     GstElement *m_pipeline = nullptr;
     Options m_options;
     State m_state = Idle;
+    void finish();
+    QString silence() const;
     quint64 m_serial = 0;
+    QList<double> m_peaks;  // loudest moment of each sound source, in dB
+    int m_micSource = -1;
     QTimer m_bus, m_patience;
     friend struct Wl;
 };

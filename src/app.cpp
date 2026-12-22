@@ -55,9 +55,10 @@ App::App(QObject *parent)
         updateTray();
         Q_EMIT recordingStateChanged();
     });
-    connect(&m_recorder, &Recorder::finished, this, [this](const QString &file) {
+    connect(&m_recorder, &Recorder::finished, this, [this](const QString &file, const QString &silent) {
         const double mb = QFileInfo(file).size() / 1e6;
-        notify(QStringLiteral("Recording saved"), QStringLiteral("%1 (%2 MB)").arg(QFileInfo(file).fileName()).arg(mb, 0, 'f', mb < 10 ? 1 : 0), file);
+        notify(QStringLiteral("Recording saved"), QStringLiteral("%1 (%2 MB)").arg(QFileInfo(file).fileName()).arg(mb, 0, 'f', mb < 10 ? 1 : 0)
+            + (silent.isEmpty() ? QString() : QLatin1Char('\n') + silent), file);
     });
     connect(&m_recorder, &Recorder::failed, this, [this](const QString &why) { notify(QStringLiteral("Recording failed"), why, {}, true); });
 
@@ -498,29 +499,28 @@ void App::toggleRecording(const QString &mode)
 
 void App::recordArea(const QRectF &area)
 {
-    // The encoder wants even sizes, and at least 320 x 128.
+    // To the nearest size the encoder takes as it is, a few pixels at most. Large steps get black borders instead.
     QRect r = area.normalized().toRect();
     const QRect desktop = qApp->primaryScreen()->virtualGeometry();
-    r.setSize(QSize(std::max(320, r.width() / 2 * 2), std::max(128, r.height() / 2 * 2)));
+    const QSize step = Recorder::step(Recorder::choose(recordOptions().codec));
+    const auto snap = [](int v, int step, int least, int most) {
+        if (step > 16)
+            step = 2;
+        return std::clamp((v + step / 2) / step * step, (least + step - 1) / step * step, most / step * step);
+    };
+    r.setSize(QSize(snap(r.width(), step.width(), 320, desktop.width()), snap(r.height(), step.height(), 128, desktop.height())));
     r.moveRight(std::min(r.right(), desktop.right()));
     r.moveBottom(std::min(r.bottom(), desktop.bottom()));
     close();
     m_recordArea = r;
-    auto options = recordOptions();
-    options.size = r.size();
-    m_recorder.area(r, options);
+    m_recorder.area(r, recordOptions());
 }
 
 void App::recordWindow(const QString &uuid)
 {
     close();
     m_recordArea = {};
-    auto options = recordOptions();
-    for (const QVariant &w : std::as_const(m_windows)) {
-        if (w.toMap().value(QStringLiteral("id")).toString() == uuid)
-            options.size = w.toMap().value(QStringLiteral("rect")).toRectF().size().toSize();
-    }
-    m_recorder.window(uuid, options);
+    m_recorder.window(uuid, recordOptions());
 }
 
 void App::recordScreen(const QString &name)
@@ -530,11 +530,7 @@ void App::recordScreen(const QString &name)
     const auto all = QGuiApplication::screens();
     for (QScreen *s : all) {
         if (s->name() == name)
-        {
-            auto options = recordOptions();
-            options.size = s->size() * s->devicePixelRatio();
-            return m_recorder.screen(s, options);
-        }
+            return m_recorder.screen(s, recordOptions());
     }
 }
 

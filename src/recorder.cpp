@@ -7,6 +7,10 @@
 #include <QProcess>
 #include <qpa/qplatformscreen_p.h>
 #include <qpa/qplatformwindow_p.h>
+#include <fcntl.h>
+#include <unistd.h>
+#include <va/va.h>
+#include <va/va_drm.h>
 #include <wayland-client.h>
 
 struct Wl {
@@ -56,10 +60,7 @@ Recorder::Recorder(QObject *parent)
         if (m_state != Finishing)
             return fail(QStringLiteral("KWin did not start the recording."));
         // Written in pieces of a second, so what is there can be played.
-        const QString file = m_options.file;
-        cleanUp();
-        setState(Idle);
-        Q_EMIT finished(file);
+        finish();
     });
 }
 
@@ -168,29 +169,117 @@ Recorder::Codec Recorder::choose(const QString &id)
     return codecs().isEmpty() ? Codec{} : codecs().first();
 }
 
-// The largest picture an encoder takes: 4096 wide for most H.264 ones, for example.
-static QSize largest(const QString &element)
+// The smallest and largest picture an encoder takes: up to 4096 wide for most H.264 ones, for example.
+static void limits(const QString &element, QSize *least, QSize *most)
 {
-    QSize out(1 << 15, 1 << 15);
+    *least = QSize(2, 2);
+    *most = QSize(1 << 15, 1 << 15);
     GstElementFactory *f = gst_element_factory_find(element.toLatin1().constData());
     if (!f)
-        return out;
+        return;
     for (const GList *t = gst_element_factory_get_static_pad_templates(f); t; t = t->next) {
         auto *pad = static_cast<GstStaticPadTemplate *>(t->data);
         if (pad->direction != GST_PAD_SINK)
             continue;
         GstCaps *caps = gst_static_pad_template_get_caps(pad);
         for (guint i = 0; i < gst_caps_get_size(caps); ++i) {
-            const auto limit = [&](const char *field, int old) {
+            const auto range = [&](const char *field, int *low, int *high) {
                 const GValue *v = gst_structure_get_value(gst_caps_get_structure(caps, i), field);
-                return v && GST_VALUE_HOLDS_INT_RANGE(v) ? std::min(old, gst_value_get_int_range_max(v)) : old;
+                if (v && GST_VALUE_HOLDS_INT_RANGE(v)) {
+                    *low = std::max(*low, gst_value_get_int_range_min(v));
+                    *high = std::min(*high, gst_value_get_int_range_max(v));
+                }
             };
-            out = QSize(limit("width", out.width()), limit("height", out.height()));
+            range("width", &least->rwidth(), &most->rwidth());
+            range("height", &least->rheight(), &most->rheight());
         }
         gst_caps_unref(caps);
     }
     gst_object_unref(f);
-    return out;
+}
+
+// AV1 encoders round the size up, and unlike H.264 and HEVC they don't note how much of it is real.
+// The extra columns then show up as a green strip. The driver knows its rounding: 8 x 2 on an RX 9070, 64 x 16 on RDNA 3.
+QSize Recorder::step(const Codec &codec)
+{
+    if (codec.id != QLatin1String("av1") || !codec.element.startsWith(QLatin1String("va")))
+        return QSize(2, 2);
+    static const QSize found = [&] {
+        QSize out(8, 2);
+        QByteArray path = "/dev/dri/renderD128";
+        if (GstElement *e = gst_element_factory_make(codec.element.toLatin1().constData(), nullptr)) {
+            gchar *device = nullptr;
+            g_object_get(e, "device-path", &device, nullptr);
+            if (device)
+                path = device;
+            g_free(device);
+            gst_object_unref(e);
+        }
+        const int fd = open(path.constData(), O_RDWR | O_CLOEXEC);
+        if (fd < 0)
+            return out;
+        VADisplay va = vaGetDisplayDRM(fd);
+        int major, minor;
+        if (va && vaInitialize(va, &major, &minor) == VA_STATUS_SUCCESS) {
+            VAConfigID config;
+            const auto entry = codec.element == QLatin1String("vaav1lpenc") ? VAEntrypointEncSliceLP : VAEntrypointEncSlice;
+            if (vaCreateConfig(va, VAProfileAV1Profile0, entry, nullptr, 0, &config) == VA_STATUS_SUCCESS) {
+                unsigned count = 0;
+                vaQuerySurfaceAttributes(va, config, nullptr, &count);
+                QList<VASurfaceAttrib> list(count);
+                if (count && vaQuerySurfaceAttributes(va, config, list.data(), &count) == VA_STATUS_SUCCESS) {
+                    for (const VASurfaceAttrib &a : std::as_const(list)) {
+                        if (a.type != VASurfaceAttribAlignmentSize)
+                            continue;
+                        VASurfaceAttribAlignmentStruct align;
+                        align.value = uint32_t(a.value.value.i);
+                        out = QSize(std::max(2, 1 << align.bits.log2_width_alignment), std::max(2, 1 << align.bits.log2_height_alignment));
+                    }
+                }
+                vaDestroyConfig(va, config);
+            }
+            vaTerminate(va);
+        }
+        close(fd);
+        return out;
+    }();
+    return found;
+}
+
+namespace {
+struct Fit { QSize least, most, step; GstElement *filter; };
+}
+
+// The first picture's size decides the video's size: rounded up for the encoder, or scaled down if it is too large.
+// The converter adds black borders for the difference. Later sizes (a window being resized) are fitted into the same one.
+static GstPadProbeReturn fitSize(GstPad *, GstPadProbeInfo *info, gpointer data)
+{
+    GstEvent *event = GST_PAD_PROBE_INFO_EVENT(info);
+    if (GST_EVENT_TYPE(event) != GST_EVENT_CAPS)
+        return GST_PAD_PROBE_OK;
+    const auto *fit = static_cast<const Fit *>(data);
+    GstCaps *in = nullptr;
+    gst_event_parse_caps(event, &in);
+    QSize size;
+    const GstStructure *s = gst_caps_get_structure(in, 0);
+    if (!gst_structure_get_int(s, "width", &size.rwidth()) || !gst_structure_get_int(s, "height", &size.rheight()))
+        return GST_PAD_PROBE_OK;
+    const auto up = [](int v, int step) { return (v + step - 1) / step * step; };
+    if (size.width() > fit->most.width() || size.height() > fit->most.height()) {
+        size.scale(fit->most, Qt::KeepAspectRatio);
+        size = QSize(size.width() / fit->step.width() * fit->step.width(), size.height() / fit->step.height() * fit->step.height());
+    } else {
+        size = QSize(std::min(up(std::max(size.width(), fit->least.width()), fit->step.width()), fit->most.width()),
+                     std::min(up(std::max(size.height(), fit->least.height()), fit->step.height()), fit->most.height()));
+    }
+    GstCaps *out = nullptr;
+    g_object_get(fit->filter, "caps", &out, nullptr);
+    out = gst_caps_make_writable(out);
+    gst_caps_set_simple(out, "width", G_TYPE_INT, size.width(), "height", G_TYPE_INT, size.height(),
+                        "pixel-aspect-ratio", GST_TYPE_FRACTION, 1, 1, nullptr); // square pixels: borders, not stretching
+    g_object_set(fit->filter, "caps", out, nullptr);
+    gst_caps_unref(out);
+    return GST_PAD_PROBE_REMOVE;
 }
 
 // Encoders differ in what they call things, so set whichever of these options this one has.
@@ -266,19 +355,15 @@ void Recorder::start(const QString &target)
         return fail(QStringLiteral("No video encoder was found. Install the GStreamer plugins for your graphics card, or x264 (gst-plugins-ugly)."));
     // On AMD and Intel the frames stay on the graphics card until they are encoded. Otherwise they come by way of memory.
     const bool va = have("vapostproc") && !codec.element.startsWith(QLatin1String("nv")) && qEnvironmentVariableIsEmpty("YESCAP_NO_VA");
-    const QString convert = !va ? QStringLiteral("videoconvertscale n-threads=4 ! video/x-raw,format=(string){NV12,I420},colorimetry=bt709%5")
-        : codec.hardware ? QStringLiteral("vapostproc ! video/x-raw(memory:VAMemory),format=NV12,colorimetry=bt709%5")
-                         : QStringLiteral("vapostproc ! video/x-raw,format=NV12,colorimetry=bt709%5 ! videoconvert");
-    QString size;
-    const QSize most = largest(codec.element);
-    if (m_options.size.width() > most.width() || m_options.size.height() > most.height()) {
-        const QSize to = m_options.size.scaled(most, Qt::KeepAspectRatio);
-        size = QStringLiteral(",width=%1,height=%2").arg(to.width() / 2 * 2).arg(to.height() / 2 * 2);
-    }
+    const QString convert = !va ? QStringLiteral("videoconvertscale n-threads=4 add-borders=true ! capsfilter name=size caps=\"video/x-raw,format=(string){NV12,I420},colorimetry=bt709\"")
+        // Two steps, because the driver leaves borders at zero: that is black in RGB, but green in NV12.
+        : QStringLiteral("vapostproc add-borders=true ! capsfilter name=size caps=\"video/x-raw(memory:VAMemory),format=BGRx,colorimetry=1:1:5:1\" ! vapostproc ! ")
+            + (codec.hardware ? QStringLiteral("video/x-raw(memory:VAMemory),format=NV12,colorimetry=bt709") : QStringLiteral("video/x-raw,format=NV12,colorimetry=bt709 ! videoconvert"));
     const QString parse = codec.id == QLatin1String("av1") ? QStringLiteral("av1parse") : codec.id == QLatin1String("hevc") ? QStringLiteral("h265parse") : QStringLiteral("h264parse");
     // The file name goes in as a property below, never as part of this text.
+    // PipeWire's own clock stumbles when a window changes size, and then no pictures arrive, so it isn't used.
     QString p = QStringLiteral(
-        "pipewiresrc name=video %1 do-timestamp=true keepalive-time=100 always-copy=false "
+        "pipewiresrc name=video %1 provide-clock=false do-timestamp=true keepalive-time=100 always-copy=false "
         "! queue max-size-buffers=8 max-size-bytes=0 max-size-time=0 "
         "! videorate ! capsfilter name=rate "
         // KWin labels its picture as gamma 2.2, and the converter would then change every colour. With the same
@@ -286,10 +371,12 @@ void Recorder::start(const QString &target)
         "! capssetter name=label join=false ! %2 ! queue max-size-buffers=8 max-size-bytes=0 max-size-time=0 ! %3 name=encoder ! %4 "
         "! queue max-size-time=4000000000 max-size-bytes=0 max-size-buffers=0 ! mux. "
         "mp4mux name=mux fragment-duration=1000 fragment-mode=first-moov-then-finalise ! filesink name=file ")
-        .arg(target, QString(convert).replace(QLatin1String("%5"), size), codec.element, parse);
+        .arg(target, convert, codec.element, parse);
     QStringList sources;
     if (m_options.sound)
         sources = soundSources();
+    m_micSource = m_options.mic ? sources.size() : -1;
+    m_peaks.clear();
     if (m_options.mic)
         sources << QStringLiteral("@DEFAULT_SOURCE@");
     if (!sources.isEmpty()) {
@@ -298,7 +385,8 @@ void Recorder::start(const QString &target)
             // H.264 is chosen to play anywhere, and Opus sound in an MP4 does not.
             .arg(codec.id == QLatin1String("h264") && have("avenc_aac") ? QStringLiteral("avenc_aac bitrate=192000 ! aacparse") : QStringLiteral("opusenc bitrate=160000"));
         for (int i = 0; i < sources.size(); ++i)
-            p += QStringLiteral("pulsesrc name=sound%1 client-name=yescap ! audioconvert ! audioresample ! audio/x-raw,rate=48000,channels=2 ! queue ! mix. ").arg(i);
+            p += QStringLiteral("pulsesrc name=sound%1 client-name=yescap ! audioconvert ! audioresample ! audio/x-raw,rate=48000,channels=2 ! level name=level%1 interval=200000000 ! queue ! mix. ").arg(i);
+        m_peaks.fill(-1000, sources.size());
     }
     GError *error = nullptr;
     m_pipeline = gst_parse_launch(p.toUtf8().constData(), &error);
@@ -325,9 +413,20 @@ void Recorder::start(const QString &target)
     g_object_set(rate, "caps", caps, nullptr);
     gst_object_unref(rate);
     gst_caps_unref(caps);
-    GstCaps *label = gst_caps_new_simple("video/x-raw", "colorimetry", G_TYPE_STRING, "1:1:5:1", nullptr); // full range RGB, BT.709
+    GstCaps *label = gst_caps_new_simple("video/x-raw", "colorimetry", G_TYPE_STRING, "1:1:5:1", // full range RGB, BT.709
+        "pixel-aspect-ratio", GST_TYPE_FRACTION, 1, 1, nullptr); // PipeWire leaves this out, and then pictures get stretched
     GstElement *setter = gst_bin_get_by_name(GST_BIN(m_pipeline), "label");
     g_object_set(setter, "caps", label, nullptr);
+    auto *fit = new Fit;
+    limits(codec.element, &fit->least, &fit->most);
+    fit->step = step(codec);
+    fit->filter = gst_bin_get_by_name(GST_BIN(m_pipeline), "size");
+    GstPad *pad = gst_element_get_static_pad(setter, "sink");
+    gst_pad_add_probe(pad, GST_PAD_PROBE_TYPE_EVENT_DOWNSTREAM, fitSize, fit, [](gpointer d) {
+        gst_object_unref(static_cast<Fit *>(d)->filter);
+        delete static_cast<Fit *>(d);
+    });
+    gst_object_unref(pad);
     gst_object_unref(setter);
     gst_caps_unref(label);
 
@@ -356,6 +455,14 @@ void Recorder::poll()
             qWarning("recording: %s (%s)", e->message, detail ? detail : "");
             g_error_free(e);
             g_free(detail);
+        } else if (GST_MESSAGE_TYPE(msg) == GST_MESSAGE_ELEMENT && gst_message_has_name(msg, "level")) {
+            const int source = QByteArray(GST_MESSAGE_SRC_NAME(msg)).mid(5).toInt();
+            const GValue *list = gst_structure_get_value(gst_message_get_structure(msg), "peak");
+            G_GNUC_BEGIN_IGNORE_DEPRECATIONS
+            auto *peaks = list ? static_cast<GValueArray *>(g_value_get_boxed(list)) : nullptr;
+            for (guint i = 0; peaks && source < m_peaks.size() && i < peaks->n_values; ++i)
+                m_peaks[source] = std::max(m_peaks[source], g_value_get_double(g_value_array_get_nth(peaks, i)));
+            G_GNUC_END_IGNORE_DEPRECATIONS
         } else if (GST_MESSAGE_TYPE(msg) == GST_MESSAGE_EOS) {
             end = true;
         } else if (GST_MESSAGE_TYPE(msg) == GST_MESSAGE_STATE_CHANGED && GST_MESSAGE_SRC(msg) == GST_OBJECT(m_pipeline)) {
@@ -374,12 +481,31 @@ void Recorder::poll()
     // When the recorded window closes the feed breaks off. The rest of the pipeline can still finish the file.
     if (!error.isEmpty() && m_state == Recording)
         stop();
-    if (end) {
-        const QString file = m_options.file;
-        cleanUp();
-        setState(Idle);
-        Q_EMIT finished(file);
+    if (end)
+        finish();
+}
+
+void Recorder::finish()
+{
+    const QString file = m_options.file, silent = silence();
+    cleanUp();
+    setState(Idle);
+    Q_EMIT finished(file, silent);
+}
+
+QString Recorder::silence() const
+{
+    double pc = -1000;
+    for (int i = 0; i < m_peaks.size(); ++i) {
+        if (i != m_micSource)
+            pc = std::max(pc, m_peaks[i]);
     }
+    QStringList out;
+    if (m_options.sound && pc < -80)
+        out << QStringLiteral("No PC sound was playing.");
+    if (m_micSource >= 0 && m_peaks.value(m_micSource, -1000) < -80)
+        out << QStringLiteral("Your microphone was silent, it may be muted.");
+    return out.join(QLatin1Char(' '));
 }
 
 void Recorder::stop()

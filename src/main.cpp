@@ -24,6 +24,7 @@ int main(int argc, char **argv)
     app.setOrganizationDomain(QStringLiteral("obscuratea.github.io"));
     app.setDesktopFileName(QStringLiteral("io.github.obscuratea.yescap"));
     app.setQuitOnLastWindowClosed(false);
+    app.setQuitLockEnabled(false); // or the end of any KIO job, like opening a folder, would quit
     QFontDatabase::addApplicationFont(QStringLiteral(":/yescap/fonts/icons.ttf"));
 
     // Stays in the background so the shortcuts answer at once. A second start hands over its arguments.

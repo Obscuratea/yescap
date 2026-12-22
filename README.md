@@ -32,7 +32,7 @@ the settings.
 Needs Qt 6.8, KDE Frameworks 6, Plasma 6 (libtaskmanager, layer-shell-qt), GStreamer, Tesseract and CMake. On Arch:
 
 ```sh
-sudo pacman -S --needed base-devel cmake ninja plasma-workspace layer-shell-qt tesseract libpulse \
+sudo pacman -S --needed base-devel cmake ninja plasma-workspace layer-shell-qt tesseract libpulse libva \
   gst-plugin-pipewire gst-plugin-va gst-plugins-base gst-plugins-good gst-plugins-bad gst-plugins-ugly gst-libav
 cmake -S . -B build -G Ninja -DCMAKE_INSTALL_PREFIX=$HOME/.local
 cmake --build build && cmake --install build
