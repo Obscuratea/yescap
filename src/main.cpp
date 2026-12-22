@@ -3,11 +3,15 @@
 #include "app.h"
 #include <KDBusService>
 #include <QApplication>
+#include <QDBusConnection>
+#include <QDBusConnectionInterface>
 #include <QDir>
 #include <QFontDatabase>
+#include <QProcess>
 #include <QQmlApplicationEngine>
 #include <QQmlContext>
 #include <QQmlExpression>
+#include <QThread>
 #include <gst/gst.h>
 #ifdef YESCAP_TEST
 #include <QPointer>
@@ -26,6 +30,18 @@ int main(int argc, char **argv)
     app.setQuitOnLastWindowClosed(false);
     app.setQuitLockEnabled(false); // or the end of any KIO job, like opening a folder, would quit
     QFontDatabase::addApplicationFont(QStringLiteral(":/yescap/fonts/icons.ttf"));
+
+#ifndef YESCAP_TEST
+    // Opened from the launcher while it isn't running: start the service, so that problems get noticed there too.
+    if (!qEnvironmentVariableIsSet("YESCAP_SERVICE")) {
+        const QString name = QStringLiteral("io.github.obscuratea.yescap");
+        const auto running = [&] { return QDBusConnection::sessionBus().interface()->isServiceRegistered(name).value(); };
+        if (!running() && QProcess::execute(QStringLiteral("systemctl"), {QStringLiteral("--user"), QStringLiteral("start"), QStringLiteral("yescap.service")}) == 0) {
+            for (int i = 0; i < 60 && !running(); ++i)
+                QThread::msleep(50);
+        }
+    }
+#endif
 
     // Stays in the background so the shortcuts answer at once. A second start hands over its arguments.
     KDBusService service(KDBusService::Unique);
@@ -88,5 +104,8 @@ int main(int argc, char **argv)
         Q_EMIT cap.settingsWanted();
     }
     cap.handle(app.arguments(), QDir::currentPath());
-    return app.exec();
+    app.exec();
+    // Nothing in here ever quits on purpose, and the service stops it with a signal. So this is a bug, and closed.sh reports it.
+    qCritical("yescap quit by itself");
+    return 70;
 }

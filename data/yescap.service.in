@@ -5,8 +5,10 @@ After=graphical-session.target plasma-kwin_wayland.service
 
 [Service]
 ExecStart=@BIN@ --background
-Restart=on-failure
-RestartSec=2
+ExecStopPost=@CLOSED@ yescap
+# No restart: if it closes unexpectedly, that should be noticed and looked into.
+Restart=no
+Environment=YESCAP_SERVICE=1
 Slice=session.slice
 
 [Install]
