@@ -3,6 +3,7 @@
 #include "recorder.h"
 #include "zkde-screencast-client.h"
 #include <QFile>
+#include <QFileInfo>
 #include <QGuiApplication>
 #include <QProcess>
 #include <qpa/qplatformscreen_p.h>
@@ -60,6 +61,8 @@ Recorder::Recorder(QObject *parent)
         if (m_state != Finishing)
             return fail(QStringLiteral("KWin did not start the recording."));
         // Written in pieces of a second, so what is there can be played.
+        if (m_problem.isEmpty())
+            m_problem = QStringLiteral("The end of the video could not be written.");
         finish();
     });
 }
@@ -86,6 +89,7 @@ bool Recorder::prepare(const Options &o)
     }
     m_options = o;
     m_serial = 0;
+    m_problem.clear();
     setState(Starting);
     m_patience.start(8000);
     return true;
@@ -452,6 +456,9 @@ void Recorder::poll()
             gchar *detail = nullptr;
             gst_message_parse_error(msg, &e, &detail);
             error = QString::fromUtf8(e->message);
+            // The feed itself breaking off is how a closed window looks. Anything else, like a full disk, is a problem.
+            if (m_state != Starting && m_problem.isEmpty() && qstrcmp(GST_MESSAGE_SRC_NAME(msg), "video") != 0)
+                m_problem = error;
             qWarning("recording: %s (%s)", e->message, detail ? detail : "");
             g_error_free(e);
             g_free(detail);
@@ -487,10 +494,15 @@ void Recorder::poll()
 
 void Recorder::finish()
 {
-    const QString file = m_options.file, silent = silence();
+    const QString file = m_options.file, silent = silence(), problem = m_problem;
     cleanUp();
     setState(Idle);
-    Q_EMIT finished(file, silent);
+    if (QFileInfo(file).size() > 0) {
+        Q_EMIT finished(file, silent, problem);
+    } else {
+        QFile::remove(file);
+        Q_EMIT failed(problem.isEmpty() ? QStringLiteral("Nothing was recorded.") : problem);
+    }
 }
 
 QString Recorder::silence() const
@@ -526,7 +538,10 @@ void Recorder::fail(const QString &why)
 {
     if (m_state == Idle)
         return;
+    const bool begun = m_state != Starting;
     cleanUp();
+    if (!begun)
+        QFile::remove(m_options.file); // empty
     setState(Idle);
     Q_EMIT failed(why);
 }

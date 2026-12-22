@@ -15,6 +15,7 @@
 class QAction;
 class QNetworkAccessManager;
 class QSystemTrayIcon;
+class QTimer;
 namespace TaskManager { class WindowTasksModel; class VirtualDesktopInfo; }
 
 // Everything behind the windows: taking, saving and copying pictures, shortcuts, recordings.
@@ -117,6 +118,7 @@ private:
     void edit(const QImage &image);
     void readWindows();
     void close();
+    void stopCountdown();
     QImage cropped(const QRectF &area) const;
     Recorder::Options recordOptions() const;
     QString freshFile(bool video) const;
@@ -130,6 +132,7 @@ private:
     TaskManager::VirtualDesktopInfo *m_desktops;
     bool m_open = false, m_video = false;
     int m_serial = 0, m_nextKey = 1, m_countdown = 0;
+    QTimer *m_counter;
     qint64 m_since = 0;
     QString m_mode = QStringLiteral("area");
     QRect m_recordArea;

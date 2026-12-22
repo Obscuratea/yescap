@@ -40,7 +40,8 @@ public:
 
 Q_SIGNALS:
     void stateChanged();
-    void finished(const QString &file, const QString &silent); // silent: what made no sound at all, in words
+    // silent: what made no sound at all, in words. problem: why it ended early, if something went wrong.
+    void finished(const QString &file, const QString &silent, const QString &problem);
     void failed(const QString &why);
 
 private:
@@ -58,6 +59,7 @@ private:
     GstElement *m_pipeline = nullptr;
     Options m_options;
     State m_state = Idle;
+    QString m_problem;      // what broke while recording
     void finish();
     QString silence() const;
     quint64 m_serial = 0;

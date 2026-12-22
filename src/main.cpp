@@ -12,6 +12,7 @@
 #include <QQmlContext>
 #include <QQmlExpression>
 #include <QThread>
+#include <cstdio>
 #include <gst/gst.h>
 #ifdef YESCAP_TEST
 #include <QPointer>
@@ -19,8 +20,33 @@
 #include <qpa/qwindowsysteminterface.h>
 #endif
 
+static const char help[] = R"(Usage: yescap [option | picture]
+
+Screenshots, markup, text from pictures and screen recording for KDE Plasma.
+Without an option it opens an empty editor.
+
+  --area, --window, --screen       take a screenshot
+  --record area|window|screen      start a recording, or stop the running one
+  --stop                           stop the recording
+  --full FILE                      save all screens to a file without asking
+  --settings                       open the settings
+  --background                     only start, and wait for the shortcuts
+  -h, --help                       show this
+  -v, --version                    show the version
+)";
+
 int main(int argc, char **argv)
 {
+    // Answered here, in the terminal: everything below may hand over to the copy that is already running.
+    for (int i = 1; i < argc; ++i) {
+        const QByteArrayView a(argv[i]);
+        if (a == "--full") // a file name follows
+            ++i;
+        else if (a == "--help" || a == "-h")
+            return fputs(help, stdout), 0;
+        else if (a == "--version" || a == "-v")
+            return puts("yescap " YESCAP_VERSION), 0;
+    }
     gst_init(nullptr, nullptr);
     QApplication app(argc, argv);
     app.setApplicationName(QStringLiteral("yescap"));
@@ -32,6 +58,17 @@ int main(int argc, char **argv)
     QFontDatabase::addApplicationFont(QStringLiteral(":/yescap/fonts/icons.ttf"));
 
 #ifndef YESCAP_TEST
+    static const QStringList known{QStringLiteral("--area"), QStringLiteral("--window"), QStringLiteral("--screen"), QStringLiteral("--record"),
+        QStringLiteral("--stop"), QStringLiteral("--full"), QStringLiteral("--settings"), QStringLiteral("--background")};
+    const QStringList given = app.arguments();
+    for (int i = 1; i < given.size(); ++i) {
+        if (given[i].startsWith(QLatin1Char('-')) && !known.contains(given[i])) {
+            fprintf(stderr, "yescap: unknown option %s. See yescap --help.\n", qPrintable(given[i]));
+            return 2;
+        }
+        if (given[i] == QLatin1String("--full"))
+            ++i;
+    }
     // Opened from the launcher while it isn't running: start the service, so that problems get noticed there too.
     if (!qEnvironmentVariableIsSet("YESCAP_SERVICE")) {
         const QString name = QStringLiteral("io.github.obscuratea.yescap");

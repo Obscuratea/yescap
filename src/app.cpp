@@ -42,8 +42,17 @@ using namespace TaskManager;
 static void systemctl(const QStringList &args, QObject *context, std::function<void(int, QString)> done);
 
 App::App(QObject *parent)
-    : QObject(parent), m_tasks(new WindowTasksModel(this)), m_desktops(new VirtualDesktopInfo(this))
+    : QObject(parent), m_tasks(new WindowTasksModel(this)), m_desktops(new VirtualDesktopInfo(this)), m_counter(new QTimer(this))
 {
+    connect(m_counter, &QTimer::timeout, this, [this] {
+        --m_countdown;
+        Q_EMIT countdownChanged();
+        if (m_countdown > 0)
+            return;
+        m_counter->stop();
+        // Give the countdown a moment to leave the screen.
+        QTimer::singleShot(150, this, [this] { begin(m_mode, m_video); });
+    });
     connect(qApp, &QGuiApplication::screenAdded, this, &App::screensChanged);
     connect(qApp, &QGuiApplication::screenRemoved, this, [this] { cancel(); Q_EMIT screensChanged(); });
     connect(&m_recorder, &Recorder::stateChanged, this, [this] {
@@ -55,10 +64,12 @@ App::App(QObject *parent)
         updateTray();
         Q_EMIT recordingStateChanged();
     });
-    connect(&m_recorder, &Recorder::finished, this, [this](const QString &file, const QString &silent) {
+    connect(&m_recorder, &Recorder::finished, this, [this](const QString &file, const QString &silent, const QString &problem) {
         const double mb = QFileInfo(file).size() / 1e6;
-        notify(QStringLiteral("Recording saved"), QStringLiteral("%1 (%2 MB)").arg(QFileInfo(file).fileName()).arg(mb, 0, 'f', mb < 10 ? 1 : 0)
-            + (silent.isEmpty() ? QString() : QLatin1Char('\n') + silent), file);
+        const QString what = QStringLiteral("%1 (%2 MB)").arg(QFileInfo(file).fileName()).arg(mb, 0, 'f', mb < 10 ? 1 : 0);
+        if (!problem.isEmpty())
+            return notify(QStringLiteral("Recording stopped early"), QStringLiteral("%1\nThe part until then: %2").arg(problem, what), file, true);
+        notify(QStringLiteral("Recording saved"), what + (silent.isEmpty() ? QString() : QLatin1Char('\n') + silent), file);
     });
     connect(&m_recorder, &Recorder::failed, this, [this](const QString &why) { notify(QStringLiteral("Recording failed"), why, {}, true); });
 
@@ -352,6 +363,7 @@ void App::readWindows()
 
 void App::begin(const QString &mode, bool video)
 {
+    stopCountdown();
     if (!m_open) {
         const auto shot = Capture::workspace(setting(QStringLiteral("PhotoCursor"), false).toBool());
         if (!shot.error.isEmpty())
@@ -380,8 +392,7 @@ void App::close()
 
 void App::cancel()
 {
-    m_countdown = 0;
-    Q_EMIT countdownChanged();
+    stopCountdown();
     close();
 }
 
@@ -402,21 +413,16 @@ void App::beginLater(int seconds)
     close();
     m_countdown = seconds;
     Q_EMIT countdownChanged();
-    auto *t = new QTimer(this);
-    connect(t, &QTimer::timeout, this, [this, t] {
-        if (m_countdown <= 0) { // cancelled
-            t->deleteLater();
-            return;
-        }
-        --m_countdown;
-        Q_EMIT countdownChanged();
-        if (m_countdown == 0) {
-            t->deleteLater();
-            // Give the countdown a moment to leave the screen.
-            QTimer::singleShot(150, this, [this] { begin(m_mode, m_video); });
-        }
-    });
-    t->start(1000);
+    m_counter->start(1000);
+}
+
+void App::stopCountdown()
+{
+    m_counter->stop();
+    if (m_countdown == 0)
+        return;
+    m_countdown = 0;
+    Q_EMIT countdownChanged();
 }
 
 QImage App::cropped(const QRectF &area) const
